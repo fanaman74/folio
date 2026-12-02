@@ -39,6 +39,7 @@ The capability endpoint and UI show only routes whose engines are installed. A f
 | Spreadsheets | XLS, XLSX, ODS | PDF, XLSX, ODS, CSV through LibreOffice |
 | Presentations | PPT, PPTX, ODP | PDF, PPTX, ODP through LibreOffice |
 | E-books / markup | EPUB, Markdown, HTML, RST, LaTeX | EPUB, DOCX, HTML, Markdown, TXT through Pandoc |
+| Email | EML, Outlook MSG | PDF through LibreOffice; HTML and TXT natively (mailparser, msgreader) |
 | Structured data | CSV, TSV, JSON, YAML, XML | CSV, TSV, JSON, YAML, XML using native JavaScript libraries |
 | PDF | PDF with a text layer | TXT through Poppler |
 
@@ -47,6 +48,7 @@ Important format behavior:
 - Image-to-PDF uses the first frame/page of animated or multipage images, creating one PDF per selected file. It does not merge a batch into one PDF.
 - Video-to-GIF is capped at 30 seconds and 640 pixels wide. Other media conversions preserve full duration.
 - Image quality applies to lossy image encoders; video quality applies to H.264 outputs. Other encoders use their defaults.
+- Email conversions render the subject, From/To/Cc/Bcc and Date headers, then the HTML body (or the plain-text body when there is no HTML). Outlook MSG files that keep their HTML only inside compressed RTF are de-encapsulated. Inline `cid:` images are embedded; remote images, scripts, stylesheets and any other external references are removed before LibreOffice sees the message, so conversion never fetches a URL. Other attachments are listed, and in PDF output their original bytes are embedded as PDF file attachments. Encrypted (S/MIME) bodies are not decrypted.
 - PDF-to-text does not perform OCR. PDF-to-Word, archives, CAD, proprietary project files, DRM-protected files, and unsupported codecs are not implemented. No finite converter can truthfully promise arbitrary all-to-all file conversion.
 - CSV/TSV output requires tabular data: an array of objects, or XML `rows/row` elements. Nested values become JSON strings in cells. JSON-to-XML adds a root element. Encoding is UTF-8.
 - LibreOffice layout depends on installed fonts. Pandoc runs with `--sandbox`, so referenced external images and resources are not fetched or embedded. Converted HTML is downloaded as an attachment, never rendered by the app.
