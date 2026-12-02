@@ -82,7 +82,7 @@ export async function createApp(options = {}) {
         } catch (error) {
           file.status = 'error';
           // Safe product errors only: parser errors can contain uploaded content.
-          const safe = /^(CSV and TSV|XML declarations|This XML|SVGs with|The conversion engine|Conversion |This document|The converted file)/.test(error.message);
+          const safe = /^(CSV and TSV|XML declarations|This XML|SVGs with|The conversion engine|Conversion |This document|This email|The converted file)/.test(error.message);
           file.error = safe ? error.message : 'This file could not be converted. Check its contents and selected format, then try again.';
           await rm(file.output, { force: true });
         } finally {
@@ -132,7 +132,7 @@ export async function createApp(options = {}) {
     _removeFile(_req, file, cb) { rm(file.path, { force: true }).then(() => cb(null), cb); },
   };
   const upload = multer({ storage, limits: { fileSize: limits.maxFileBytes, files: limits.maxFiles, fields: 3, fieldSize: 128 * 1024, parts: limits.maxFiles + 3 } }).array('files', limits.maxFiles);
-  app.post('/api/jobs', rateLimit({ windowMs: 60_000, limit: 10, message: { error: 'Please wait a minute before starting another batch.' } }), async (req, res) => {
+  app.post('/api/jobs', rateLimit({ windowMs: 60_000, limit: options.batchesPerMinute ?? 10, message: { error: 'Please wait a minute before starting another batch.' } }), async (req, res) => {
     if (closed || jobs.size + uploads.size >= limits.maxJobs) return apiError(res, 503, 'The converter is busy. Try again shortly.');
     if (Number(req.get('content-length')) > limits.maxTotalBytes + MB) return apiError(res, 413, 'The batch exceeds the total upload limit.');
     const id = randomBytes(24).toString('hex');

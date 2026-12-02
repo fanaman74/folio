@@ -12,6 +12,7 @@ export const groups = {
   presentations: { label: 'Presentations', inputs: ['ppt', 'pptx', 'odp'], outputs: ['pdf', 'pptx', 'odp'] },
   ebooks: { label: 'E-books & markup', inputs: ['epub', 'md', 'html', 'htm', 'rst', 'tex'], outputs: ['epub', 'docx', 'html', 'md', 'txt'] },
   data: { label: 'Data', inputs: ['csv', 'tsv', 'json', 'yaml', 'yml', 'xml'], outputs: ['csv', 'tsv', 'json', 'yaml', 'xml'] },
+  email: { label: 'Email', inputs: ['eml', 'msg'], outputs: ['pdf', 'html', 'txt'] },
   pdf: { label: 'PDF', inputs: ['pdf'], outputs: ['txt'] },
 };
 
@@ -57,6 +58,7 @@ export async function createCatalog(overrides = {}) {
     for (const input of groups[category].inputs) for (const target of groups[category].outputs) add(input, target, 'soffice', category);
   }
   if (engines.pandoc) for (const input of groups.ebooks.inputs) for (const target of groups.ebooks.outputs) add(input, target, 'pandoc', 'ebooks');
+  for (const input of groups.email.inputs) for (const target of groups.email.outputs) if (target !== 'pdf' || engines.soffice) add(input, target, 'email', 'email');
   for (const input of groups.data.inputs) for (const target of groups.data.outputs) add(input, target, 'data', 'data');
   return { engines, formats, categories: Object.entries(groups).map(([id, group]) => ({ id, ...group, available: group.inputs.some(input => formats[input]?.outputs.length) })) };
 }

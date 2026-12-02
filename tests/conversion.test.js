@@ -2,7 +2,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import request from 'supertest';
 import sharp from 'sharp';
-import { PDFDocument } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFName } from 'pdf-lib';
 import JSZip from 'jszip';
 import ffmpeg from 'ffmpeg-static';
 import { mkdtemp, rm, readdir, readFile, access } from 'node:fs/promises';
@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createApp, safePath } from '../server/app.js';
 import { createCatalog } from '../server/catalog.js';
 import { run } from '../server/converters.js';
+import { sampleEml, sampleMsg } from './email-fixtures.js';
 
 let service, root, image, catalog;
 before(async () => {
@@ -19,7 +20,7 @@ before(async () => {
   let media = null;
   try { await access(ffmpeg); media = ffmpeg; } catch { /* Native media tests skip when the optional test binary is absent. */ }
   catalog = await createCatalog({ ffmpeg: media });
-  service = await createApp({ catalog, tempRoot: join(root, 'jobs') });
+  service = await createApp({ catalog, tempRoot: join(root, 'jobs'), batchesPerMinute: 30 });
   image = await sharp({ create: { width: 24, height: 18, channels: 4, background: '#5a8c68' } }).png().toBuffer();
 });
 after(async () => { await service?.close(); await rm(root, { recursive: true, force: true }); });
@@ -178,4 +179,54 @@ test('native processes respond to cancellation', async context => {
   const task = run(catalog.engines.ffmpeg, ['-nostdin', '-f', 'lavfi', '-i', 'sine=frequency=440', '-f', 'null', '-'], { signal: controller.signal });
   setTimeout(() => controller.abort(), 150);
   await assert.rejects(task, /abort|cancel/i);
+});
+
+test('EML and MSG convert to text, sanitised HTML and PDF with headers, body and attachments', async () => {
+  const office = !!catalog.engines.soffice;
+  const response = await submit([
+    { path: 'txt/report.eml', target: 'txt', buffer: sampleEml() }, { path: 'txt/minutes.msg', target: 'txt', buffer: sampleMsg() },
+    { path: 'html/report.eml', target: 'html', buffer: sampleEml() }, { path: 'html/minutes.msg', target: 'html', buffer: sampleMsg() }, { path: 'html/rtf.msg', target: 'html', buffer: sampleMsg({ html: false, rtf: true }) },
+    { path: 'html/broken.msg', target: 'html', buffer: Buffer.from('not an outlook file') },
+    ...(office ? [{ path: 'pdf/report.eml', target: 'pdf', buffer: sampleEml() }, { path: 'pdf/minutes.msg', target: 'pdf', buffer: sampleMsg() }] : []),
+  ]);
+  assert.equal(response.status, 202, JSON.stringify(response.body));
+  const job = await finished(response.body.id);
+  assert.equal(job.files[5].status, 'error');
+  assert.match(job.files[5].error, /This email could not be read/);
+  assert.ok(job.files.filter((_, index) => index !== 5).every(file => file.status === 'done'), JSON.stringify(job));
+  const zip = await JSZip.loadAsync((await request(service.app).get(`/api/jobs/${job.id}/download`).buffer(true).parse(binary)).body);
+
+  const emlText = await zip.file('txt/report.txt').async('string');
+  assert.match(emlText, /^Subject: Quarterly engine report — Q4$/m);
+  assert.match(emlText, /^From: Ada Lovelace <ada@example.com>$/m);
+  assert.match(emlText, /^To: Charles Babbage <charles@example.com>, team@example.com$/m);
+  assert.match(emlText, /^Cc: Mary Somerville <mary@example.com>$/m);
+  assert.match(emlText, /^Date: Tue, 01 Dec 2026 10:30:00 UTC$/m);
+  assert.match(emlText, /analytical engine figures/);
+  assert.match(emlText, /- figures.csv \(text\/csv, 21 B\)/);
+  assert.doesNotMatch(emlText, /logo.png/);
+  const msgText = await zip.file('txt/minutes.txt').async('string');
+  assert.match(msgText, /^From: Grace Hopper <grace@example.com>$/m);
+  assert.match(msgText, /^To: Alan Turing <alan@example.com>$/m);
+  assert.match(msgText, /^Cc: Katherine Johnson <katherine@example.com>$/m);
+  assert.match(msgText, /^Date: Mon, 30 Nov 2026 15:45:00 UTC$/m);
+  assert.match(msgText, /- agenda.txt/);
+
+  const emlHtml = await zip.file('html/report.html').async('string');
+  assert.match(emlHtml, /<b>Charles<\/b>/);
+  assert.match(emlHtml, /src="data:image\/png;base64,/);
+  assert.doesNotMatch(emlHtml, /<script|alert\(|javascript:|tracker\.example|cid:|url\(/i);
+  assert.match(emlHtml, /figures.csv/);
+  const msgHtml = await zip.file('html/minutes.html').async('string');
+  assert.match(msgHtml, /<i>approved<\/i>/);
+  assert.match(msgHtml, /src="data:image\/png;base64,/);
+  assert.doesNotMatch(msgHtml, /chart.png/);
+  assert.match(await zip.file('html/rtf.html').async('string'), /Encapsulated <b>RTF<\/b> body/);
+
+  if (office) for (const [name, attachment] of [['pdf/report.pdf', 'figures.csv'], ['pdf/minutes.pdf', 'agenda.txt']]) {
+    const pdf = await PDFDocument.load(await zip.file(name).async('uint8array'));
+    assert.ok(pdf.getPageCount() >= 1);
+    const embedded = pdf.catalog.lookup(PDFName.of('Names'), PDFDict).lookup(PDFName.of('EmbeddedFiles'), PDFDict).lookup(PDFName.of('Names'), PDFArray);
+    assert.deepEqual([embedded.lookup(0).decodeText()], [attachment]);
+  }
 });

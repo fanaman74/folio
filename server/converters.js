@@ -8,6 +8,7 @@ import { stringify as stringifyCsv } from 'csv-stringify/sync';
 import YAML from 'yaml';
 import { XMLParser, XMLBuilder, XMLValidator } from 'fast-xml-parser';
 import { PDFDocument } from 'pdf-lib';
+import { convertEmail } from './email.js';
 
 // libvips' file cache can retain original file descriptors after conversion.
 // Disable it both for deletion on Windows and to avoid retaining pixel data.
@@ -64,6 +65,19 @@ export async function convertData(input, output, from, to) {
   await writeFile(output, result ?? 'null');
 }
 
+// Runs LibreOffice in an isolated profile with macros and link updates disabled.
+export async function office({ input, work, filter, to, signal, engines, infilter }) {
+  const outDir = join(work, 'office');
+  const profile = join(work, 'office-profile');
+  await mkdir(outDir, { recursive: true });
+  await mkdir(join(profile, 'user'), { recursive: true });
+  await writeFile(join(profile, 'user', 'registrymodifications.xcu'), '<?xml version="1.0"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item><item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>0</value></prop></item></oor:items>');
+  await run(engines.soffice, [`-env:UserInstallation=${pathToFileURL(profile).href}`, '--headless', '--norestore', '--nodefault', '--nofirststartwizard', ...(infilter ? [`--infilter=${infilter}`] : []), '--convert-to', filter, '--outdir', outDir, input], { signal, cwd: dirname(input) });
+  const result = (await readdir(outDir)).find(file => file.endsWith(`.${to}`));
+  if (!result) throw new Error('This document could not be converted. Check that it is valid and unencrypted.');
+  return join(outDir, result);
+}
+
 export async function convert({ input, output, work, from, to, engine, quality = 85, signal, engines }) {
   signal?.throwIfAborted();
   await mkdir(dirname(output), { recursive: true });
@@ -101,18 +115,10 @@ export async function convert({ input, output, work, from, to, engine, quality =
     args.push('-threads', '2', '-fs', String(500 * 1024 * 1024 + 1), output);
     await run(engines.ffmpeg, args, { signal, cwd: dirname(input) });
   } else if (engine === 'soffice') {
-    const outDir = join(work, 'office');
-    const profile = join(work, 'office-profile');
-    await mkdir(outDir, { recursive: true });
-    await mkdir(profile, { recursive: true });
-    // Disable macro execution and automatic link updates in each isolated profile.
-    await mkdir(join(profile, 'user'), { recursive: true });
-    await writeFile(join(profile, 'user', 'registrymodifications.xcu'), '<?xml version="1.0"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item><item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>0</value></prop></item></oor:items>');
     const filter = to === 'txt' ? 'txt:Text' : to === 'csv' ? 'csv:Text - txt - csv (StarCalc)' : to;
-    await run(engines.soffice, [`-env:UserInstallation=${pathToFileURL(profile).href}`, '--headless', '--norestore', '--nodefault', '--nofirststartwizard', '--convert-to', filter, '--outdir', outDir, input], { signal, cwd: dirname(input) });
-    const result = (await readdir(outDir)).find(file => file.endsWith(`.${to}`));
-    if (!result) throw new Error('This document could not be converted. Check that it is valid and unencrypted.');
-    await rename(join(outDir, result), output);
+    await rename(await office({ input, work, filter, to, signal, engines }), output);
+  } else if (engine === 'email') {
+    await convertEmail({ input, output, work, from, to, signal, engines, office });
   } else if (engine === 'pandoc') {
     const names = { md: 'commonmark', txt: 'plain', htm: 'html', tex: 'latex' };
     await run(engines.pandoc, ['+RTS', '-M512M', '-RTS', '--sandbox', '--standalone', '--from', names[from] || from, '--to', names[to] || to, '--output', output, basename(input)], { signal, cwd: dirname(input) });
